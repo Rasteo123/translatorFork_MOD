@@ -20,6 +20,7 @@ from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 from PyQt6.QtCore import Qt
 from defusedxml import ElementTree as SafeET
+from lxml import etree
 
 from ..api import config as api_config
 from .helpers import estimate_gemini_tokens
@@ -277,6 +278,28 @@ def normalize_epub_chapter_heading_to_h1(html_content, soup_cache=None):
     return str(soup)
 
 
+def _set_russian_opf_language(opf_content):
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    package = etree.fromstring(opf_content, parser)
+    package_ns = etree.QName(package).namespace
+    metadata_tag = f"{{{package_ns}}}metadata" if package_ns else "metadata"
+    metadata = package.find(metadata_tag)
+    if metadata is None:
+        metadata = package.makeelement(metadata_tag)
+        package.insert(0, metadata)
+
+    dc_ns = "http://purl.org/dc/elements/1.1/"
+    language_tag = f"{{{dc_ns}}}language"
+    language = metadata.find(language_tag)
+    if language is None:
+        language = etree.SubElement(metadata, language_tag, nsmap={"dc": dc_ns})
+    elif language.text == "ru":
+        return opf_content
+
+    language.text = "ru"
+    return etree.tostring(package.getroottree(), encoding="UTF-8", xml_declaration=True)
+
+
 class EpubUpdater:
     """
     Умный обновлятор EPUB. Заменяет файлы глав и интеллектуально обновляет
@@ -432,6 +455,19 @@ class EpubUpdater:
                         
                 except (UnicodeDecodeError, TypeError):
                     pass # Бинарный файл
+
+            if self.replacements:
+                try:
+                    opf_path = find_opf_path(original_zip)
+                    opf_content = modified_files.get(opf_path)
+                    if opf_content is None:
+                        opf_content = original_zip.read(opf_path)
+                    updated_opf = _set_russian_opf_language(opf_content)
+                    if updated_opf != opf_content:
+                        modified_files[opf_path] = updated_opf
+                except (FileNotFoundError, KeyError, etree.XMLSyntaxError):
+                    # Повреждённый или отсутствующий OPF не мешал замене глав.
+                    pass
 
         # --- Шаг 3: Обработка новых файлов (update <title>) ---
         # Мы должны прочитать файлы с диска, обновить в них <title> и положить в zip

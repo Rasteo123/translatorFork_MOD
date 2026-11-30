@@ -7,10 +7,14 @@
 import os
 import time
 import zipfile
+from xml.etree import ElementTree as ET
 
 import pytest
 
 from gemini_translator.utils.epub_tools import EpubUpdater
+
+
+OPF_NS = {"opf": "http://www.idpf.org/2007/opf", "dc": "http://purl.org/dc/elements/1.1/"}
 
 
 def _chapter(name: str, next_name: str, title: str, filler: str = "") -> str:
@@ -22,7 +26,11 @@ def _chapter(name: str, next_name: str, title: str, filler: str = "") -> str:
     )
 
 
-def _write_epub(path: str, chapters: list[tuple[str, str]]) -> None:
+def _write_epub(
+    path: str,
+    chapters: list[tuple[str, str]],
+    metadata: str = '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:language>ru</dc:language></metadata>',
+) -> None:
     names = [name for name, _ in chapters]
     manifest = "".join(
         f"<item id='c{i}' href='{name}' media-type='application/xhtml+xml'/>" for i, name in enumerate(names)
@@ -30,7 +38,7 @@ def _write_epub(path: str, chapters: list[tuple[str, str]]) -> None:
     spine = "".join(f"<itemref idref='c{i}'/>" for i in range(len(names)))
     opf = (
         "<?xml version='1.0'?><package xmlns='http://www.idpf.org/2007/opf' version='2.0'>"
-        f"<manifest>{manifest}<item id='ncx' href='toc.ncx' media-type='application/x-dtbncx+xml'/></manifest>"
+        f"{metadata}<manifest>{manifest}<item id='ncx' href='toc.ncx' media-type='application/x-dtbncx+xml'/></manifest>"
         f"<spine toc='ncx'>{spine}</spine></package>"
     )
     nav_points = "".join(
@@ -53,6 +61,36 @@ def _write_epub(path: str, chapters: list[tuple[str, str]]) -> None:
         archive.writestr("OEBPS/toc.ncx", ncx)
         for name, body in chapters:
             archive.writestr(f"OEBPS/{name}", body)
+
+
+@pytest.mark.parametrize("language", ["zh-Hans", None])
+def test_translated_epub_sets_russian_language(tmp_path, language):
+    source = tmp_path / "book.epub"
+    output = tmp_path / "out.epub"
+    replacement = tmp_path / "translated.xhtml"
+    replacement.write_text(_chapter("translated.xhtml", "translated.xhtml", "Глава 1"), encoding="utf-8")
+    language_metadata = f'<d:language id="language">{language}</d:language>' if language else ""
+    _write_epub(
+        source,
+        [("ch1.xhtml", _chapter("ch1.xhtml", "ch1.xhtml", "Original"))],
+        f'<metadata xmlns:d="{OPF_NS["dc"]}"><d:title>Book</d:title>{language_metadata}</metadata>',
+    )
+
+    updater = EpubUpdater(source)
+    updater.add_replacement("OEBPS/ch1.xhtml", replacement)
+    updater.update_and_save(output)
+
+    with zipfile.ZipFile(output) as archive:
+        opf = ET.fromstring(archive.read("OEBPS/content.opf"))
+    languages = opf.findall("opf:metadata/dc:language", OPF_NS)
+    assert [element.text for element in languages] == ["ru"]
+    if language:
+        assert languages[0].get("id") == "language"
+    assert opf.findtext("opf:metadata/dc:title", namespaces=OPF_NS) == "Book"
+    assert opf.find("opf:manifest/opf:item[@id='c0']", OPF_NS).get("href") == "translated.xhtml"
+    with zipfile.ZipFile(source) as archive:
+        original_opf = ET.fromstring(archive.read("OEBPS/content.opf"))
+    assert original_opf.findtext("opf:metadata/dc:language", namespaces=OPF_NS) == language
 
 
 def test_links_manifest_and_toc_follow_renamed_chapters(tmp_path):
