@@ -56,6 +56,9 @@ class NetworkError(Exception):
 class GracefulShutdownInterrupt(Exception):
     pass
 
+class ProviderSessionError(Exception):
+    """The user must intervene before the queue can continue with this provider."""
+
 class PartialGenerationError(Exception):
     def __init__(self, message, partial_text, reason):
         super().__init__(message)

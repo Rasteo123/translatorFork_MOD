@@ -54,6 +54,38 @@ class TranslationProfileSummaryLanguageTests(unittest.TestCase):
     def tearDown(self):
         self.widget.deleteLater()
 
+    def test_plan_auto_profile_uses_target_models_levels_and_default(self):
+        from gemini_translator.api import config, chatgpt_session
+        from gemini_translator.ui.dialogs.setup import InitialSetupDialog
+
+        self.addCleanup(config.set_chatgpt_plan_models, {})
+        config.set_chatgpt_plan_models(chatgpt_session._catalog({"models": [
+            {"slug": "one", "visibility": "list", "supported_reasoning_levels": ["medium", "max"]},
+            {"slug": "two", "visibility": "list", "service_tiers": [{"id": "priority"}],
+             "supported_reasoning_levels": ["low", "high"],
+             "default_reasoning_level": "low"},
+        ]}))
+        settings = {"model": "one (ChatGPT)", "thinking_enabled": True, "thinking_level": "MAX",
+                    "chatgpt_plan_service_tiers": {"two": "priority"},
+                    "chatgpt_plan_efforts": {"one": "max", "two": "high"}}
+        self.widget.set_runtime_context(provider_id="chatgpt_plan", current_model_settings=settings)
+        models = self.widget.model_override_combo
+        models.setCurrentIndex(models.findData("two (ChatGPT)"))
+        self.assertIn("two (ChatGPT) · Fast", self.widget.translation_summary_label.text())
+        combo = self.widget.thinking_override_combo
+        self.assertEqual([combo.itemData(i) for i in range(combo.count())],
+                         ["inherit", "disabled", "level:low", "level:high"])
+        self.assertIn("HIGH", combo.itemText(0))
+        self.assertIn("По умолчанию (LOW)", combo.itemText(1))
+        model = config.all_models_view()["two (ChatGPT)"]
+        for mode, expected in (("inherit", "HIGH"), ("level:low", "LOW"), ("disabled", None)):
+            result = settings.copy()
+            InitialSetupDialog._apply_auto_thinking_override(
+                None, result, {"enabled": True, "thinking_mode_override": mode}, model,
+            )
+            self.assertEqual(result["thinking_level"], expected)
+            self.assertEqual(result["thinking_enabled"], bool(expected))
+
     def test_summary_stays_russian_when_batch_token_limit_set(self):
         # Свой лимит токенов пакета > 0 — раньше вторая ветка безусловно
         # перезаписывала русский batch_text английским "Batch limit: ...".

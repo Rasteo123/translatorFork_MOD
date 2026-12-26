@@ -2358,7 +2358,7 @@ class AITranslationPage(TokenUsageTrackerMixin, ShellPage):
         main_layout = QVBoxLayout(self)
         
         # 1. Ключи
-        self.key_widget = KeyManagementWidget(self.settings_manager, self)
+        self.key_widget = KeyManagementWidget(self.settings_manager, self, include_translation_only=True)
         distribution_group = self.key_widget.findChild(QWidget, "distribution_group")
         if distribution_group: distribution_group.setVisible(False)
         main_layout.addWidget(self.key_widget)
@@ -2687,6 +2687,17 @@ class AITranslationPage(TokenUsageTrackerMixin, ShellPage):
 
         if self.initial_provider_id:
             self.key_widget.set_active_keys_for_provider(self.initial_provider_id, self.initial_active_keys)
+        if self.auto_start and self.initial_provider_id == "chatgpt_plan":
+            # Only inherit consent for this automatic continuation on the same account.
+            self.model_settings_widget.set_available_models("chatgpt_plan")
+            panel = self.model_settings_widget.chatgpt_plan
+            if panel.connected and panel.ref == self.session_settings.get("chatgpt_plan_account"):
+                panel.consent.setChecked(True)
+            model_name = self.session_settings.get("model")
+            if model_name:
+                self.model_settings_widget.model_combo.setCurrentIndex(
+                    self.model_settings_widget.model_combo.findText(model_name)
+                )
 
     def start_auto_session(self):
         if not self.is_session_active:
@@ -2709,6 +2720,17 @@ class AITranslationPage(TokenUsageTrackerMixin, ShellPage):
             self._session_run_id = uuid.uuid4().hex
             self._owned_session_id = None
             settings = self.get_settings()
+            if settings.get("provider") == "chatgpt_plan" and (
+                not settings.get("chatgpt_plan_account") or not settings.get("model_config", {}).get("id")
+            ):
+                self.finish_reason = "Войдите в ChatGPT, выберите модель и разрешите перевод очереди в фоне."
+                self._session_run_id = None
+                self._set_ui_active(False)
+                if self.suppress_popups:
+                    self._finish_auto_session(False)
+                else:
+                    QMessageBox.warning(self, "Подписка ChatGPT", self.finish_reason)
+                return
             if not self.key_widget.can_start_ai_session():
                 if self.suppress_popups:
                     self.finish_reason = "No active AI service session configured for untranslated fixer."

@@ -158,6 +158,189 @@ class ModelSettingsWidgetTests(unittest.TestCase):
                 model_config = api_config.all_models_view()[model_name]
                 self.assertEqual((model_config["provider"], model_config["id"]), (provider_id, expected_id))
 
+    def test_chatgpt_plan_requires_permission_and_does_not_override_other_providers(self):
+        from gemini_translator.api import chatgpt_session as session
+
+        models = session._catalog({"models": [{"visibility": "list", "slug": "one", "display_name": "First"}]})
+        widget = self._create_widget()
+        self.addCleanup(api_config.set_chatgpt_plan_models, {})
+        with patch.object(session, "snapshot", return_value=("ref", {"ref": "Account"}, True, models)):
+            widget.set_available_models("chatgpt_plan")
+            panel = widget.chatgpt_plan
+            self.assertFalse(panel.isHidden())
+            self.assertTrue(widget.workascii_group.isHidden())
+            self.assertFalse(widget.add_custom_model_btn.isEnabled())
+            self.assertFalse(widget.temperature_override_checkbox.isEnabled())
+            self.assertEqual(widget.model_combo.currentText(), "First (ChatGPT)")
+            self.assertEqual(widget.model_combo.currentData(), "one")
+            self.assertIsNone(widget.get_settings()["chatgpt_plan_account"])
+            panel.consent.setChecked(True)
+            self.assertEqual(widget.get_settings()["chatgpt_plan_account"], "ref")
+            self.assertEqual(api_config.all_models_view()["First (ChatGPT)"]["provider"], "chatgpt_plan")
+            widget.set_mcp_mode(True)
+            self.assertTrue(panel.isHidden())
+            self.assertNotIn("chatgpt_plan_account", widget.get_settings())
+            widget.set_mcp_mode(False)
+            self.assertIsNone(widget.get_settings()["chatgpt_plan_account"])
+            widget.set_available_models("workascii_chatgpt")
+            self.assertTrue(panel.isHidden())
+            self.assertFalse(widget.workascii_group.isHidden())
+            self.assertTrue(widget.temperature_override_checkbox.isEnabled())
+            self.assertNotIn("chatgpt_plan_account", widget.get_settings())
+
+    def test_chatgpt_thinking_is_independent_per_model_and_persists(self):
+        from gemini_translator.api import chatgpt_session as session
+
+        models = session._catalog({"models": [
+            {"slug": "one", "visibility": "list", "default_reasoning_level": "medium",
+             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "max"}]},
+            {"slug": "two", "visibility": "list", "default_reasoning_level": "low",
+             "supported_reasoning_levels": ["low", "high"]},
+            {"slug": "three", "visibility": "list", "supported_reasoning_levels": []},
+        ]})
+        self.addCleanup(api_config.set_chatgpt_plan_models, {})
+        with patch.object(session, "snapshot", return_value=("ref", {"ref": "Account"}, True, models)):
+            widget = self._create_widget()
+            widget.set_available_models("chatgpt_plan")
+            combo = widget.thinking_level_combo
+            check = widget.thinking_checkbox
+            self.assertTrue(check.isEnabled())
+            self.assertFalse(check.isChecked())
+            self.assertFalse(combo.isHidden())
+            self.assertTrue(widget.thinking_budget_spin.isHidden())
+            self.assertEqual(combo.currentText(), "MEDIUM")
+            self.assertIsNone(widget.get_settings()["thinking_level"])
+            check.setChecked(True)
+            combo.setCurrentText("MAX")
+            widget.model_combo.setCurrentIndex(1)
+            self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["LOW", "HIGH"])
+            self.assertEqual(combo.currentText(), "LOW")
+            self.assertFalse(check.isChecked())
+            check.setChecked(True)
+            combo.setCurrentText("HIGH")
+            widget.model_combo.setCurrentIndex(2)
+            self.assertFalse(check.isEnabled())
+            self.assertIsNone(widget.get_settings()["thinking_level"])
+            widget.model_combo.setCurrentIndex(0)
+            saved = dict(widget.get_settings(), provider="chatgpt_plan")
+            self.assertEqual(saved["thinking_level"], "MAX")
+            self.assertEqual(saved["chatgpt_plan_efforts"], {"one": "max", "two": "high"})
+            self.assertIsNone(saved["thinking_budget"])
+
+            restored = self._create_widget()
+            restored.set_settings(saved)
+            self.assertEqual(restored.get_settings()["thinking_level"], "MAX")
+            restored.model_combo.setCurrentIndex(1)
+            self.assertEqual(restored.get_settings()["thinking_level"], "HIGH")
+            restored.thinking_checkbox.setChecked(False)
+            self.assertEqual(restored.get_settings()["chatgpt_plan_efforts"], {"one": "max"})
+            self.assertEqual(restored.thinking_level_combo.currentText(), "LOW")
+            restored.model_combo.setCurrentIndex(0)
+            models["one (ChatGPT)"]["thinkingLevel"].remove("max")
+            restored.set_available_models("chatgpt_plan")
+            self.assertFalse(restored.thinking_checkbox.isChecked())
+            self.assertEqual(restored.thinking_level_combo.currentText(), "MEDIUM")
+            self.assertIsNone(restored.get_settings()["thinking_level"])
+
+    def test_chatgpt_speed_choices_survive_switches_and_catalog_updates(self):
+        from gemini_translator.api import chatgpt_session as session
+
+        models = session._catalog({"models": [
+            {"slug": "one", "visibility": "list", "supported_reasoning_levels": ["low", "max"],
+             "service_tiers": [{"id": "priority"}, {"id": "ultrafast"}]},
+            {"slug": "two", "visibility": "list", "service_tiers": [{"id": "priority"}]},
+            {"slug": "three", "visibility": "list"},
+        ]})
+        self.addCleanup(api_config.set_chatgpt_plan_models, {})
+        with patch.object(session, "snapshot", return_value=("ref", {"ref": "Account"}, True, models)):
+            widget = self._create_widget()
+            widget.set_available_models("chatgpt_plan")
+            combo = widget.plan_speed_combo
+            self.assertFalse(combo.isHidden())
+            self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Обычная", "Fast", "Ultrafast"])
+            self.assertIsNone(combo.currentData())
+            self.assertTrue(widget.plan_speed_hint.isHidden())
+            widget.thinking_checkbox.setChecked(True)
+            widget.thinking_level_combo.setCurrentText("LOW")
+            combo.setCurrentText("Ultrafast")
+            self.assertFalse(widget.plan_speed_hint.isHidden())
+            self.assertEqual(widget.get_settings()["thinking_level"], "LOW")
+            widget.model_combo.setCurrentIndex(1)
+            self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["Обычная", "Fast"])
+            self.assertIsNone(combo.currentData())
+            combo.setCurrentText("Fast")
+            widget.model_combo.setCurrentIndex(2)
+            self.assertTrue(combo.isHidden())
+            widget.model_combo.setCurrentIndex(0)
+            self.assertEqual(combo.currentData(), "ultrafast")
+            saved = dict(widget.get_settings(), provider="chatgpt_plan")
+            self.assertEqual(saved["chatgpt_plan_service_tiers"], {"one": "ultrafast", "two": "priority"})
+            restored = self._create_widget()
+            restored.set_settings(saved)
+            self.assertEqual(restored.plan_speed_combo.currentData(), "ultrafast")
+            restored.set_mcp_mode(True)
+            self.assertTrue(restored.plan_speed_combo.isHidden())
+            restored.set_mcp_mode(False)
+            models["one (ChatGPT)"]["service_tiers"] = ["priority"]
+            restored.set_available_models("chatgpt_plan")
+            self.assertIsNone(restored.plan_speed_combo.currentData())
+            self.assertEqual(restored.get_settings()["chatgpt_plan_service_tiers"], {"two": "priority"})
+            restored.model_combo.setCurrentIndex(1)
+            self.assertEqual(restored.plan_speed_combo.currentText(), "Fast")
+            restored.plan_speed_combo.setCurrentIndex(0)
+            self.assertEqual(restored.get_settings()["chatgpt_plan_service_tiers"], {})
+            restored.set_available_models("local")
+            self.assertTrue(restored.plan_speed_combo.isHidden())
+
+    def test_legacy_plan_catalog_refreshes_once_even_after_error(self):
+        from gemini_translator.api import chatgpt_session as session
+
+        widget = self._create_widget()
+        self.addCleanup(api_config.set_chatgpt_plan_models, {})
+        old = {"old (ChatGPT)": {"id": "old", "min_thinking_budget": False, "supports_reasoning_effort": False}}
+        with patch.object(session, "snapshot", return_value=("ref", {"ref": "Account"}, True, old)), \
+                patch.object(widget.chatgpt_plan, "_start") as start:
+            widget.set_available_models("chatgpt_plan")
+            widget.set_available_models("chatgpt_plan")
+            start.assert_called_once_with("refresh", "ref")
+
+    def test_chatgpt_plan_async_login_and_logout_update_model_picker(self):
+        from PyQt6.QtTest import QSignalSpy
+        from gemini_translator.api import chatgpt_session as session
+        from gemini_translator.ui.widgets import chatgpt_plan_widget
+
+        models = session._catalog({"models": [{"slug": "one", "visibility": "list"}]})
+        widget = self._create_widget()
+        panel = widget.chatgpt_plan
+        self.addCleanup(api_config.set_chatgpt_plan_models, {})
+        with (
+            patch.object(session, "snapshot", return_value=("", {}, False, {})) as snapshot,
+            patch.object(session, "sign_in", return_value="ref"),
+            patch.object(session, "refresh_models") as refresh,
+            patch.object(session, "sign_out") as logout,
+            patch.object(chatgpt_plan_widget.QtCore, "QSettings") as preferences,
+            patch.object(QtWidgets.QMessageBox, "information") as welcome,
+        ):
+            preferences.return_value.value.return_value = False
+            widget.set_available_models("chatgpt_plan")
+            self.assertEqual(widget.model_combo.count(), 0)
+            snapshot.return_value = ("ref", {"ref": "Account"}, True, models)
+            changed = QSignalSpy(panel.catalog_changed)
+            panel.login.click()
+            self.assertTrue(changed.wait(3000))
+            refresh.assert_called_once_with("ref", None)
+            welcome.assert_called_once()
+            self.assertEqual(widget.model_combo.currentData(), "one")
+            self.assertTrue(panel.login.isEnabled())
+            panel.consent.setChecked(True)
+            snapshot.return_value = ("ref", {"ref": "Account"}, False, {})
+            panel.logout.click()
+            self.assertTrue(changed.wait(3000))
+            logout.assert_called_once_with("ref", None)
+            self.assertEqual(widget.model_combo.count(), 0)
+            self.assertIsNone(panel.approved_account())
+            self.assertNotIn("one (ChatGPT)", api_config.all_models_view())
+
     def test_ignores_provider_changes_from_other_key_widgets(self):
         widget = self._create_widget()
         own_key_widget = object()

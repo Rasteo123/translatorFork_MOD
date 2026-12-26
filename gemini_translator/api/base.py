@@ -198,6 +198,16 @@ class BaseApiHandler:
             total_tokens=total_tokens,
         )
 
+    def _remember_responses_usage(self, usage):
+        if isinstance(usage, dict):
+            self._remember_openai_usage({
+                "prompt_tokens": usage.get("input_tokens"),
+                "prompt_tokens_details": usage.get("input_tokens_details"),
+                "completion_tokens": usage.get("output_tokens"),
+                "completion_tokens_details": usage.get("output_tokens_details"),
+                "total_tokens": usage.get("total_tokens"),
+            })
+
     def _remember_openai_usage(self, usage):
         """Take the usage object of an OpenAI-compatible response or stream chunk.
 

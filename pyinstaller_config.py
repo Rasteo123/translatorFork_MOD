@@ -2,6 +2,7 @@
 
 LAZY_HANDLER_HIDDEN_IMPORTS = [
     "gemini_translator.api.handlers.browser",
+    "gemini_translator.api.handlers.chatgpt_plan",
     "gemini_translator.api.handlers.dry_run",
     "gemini_translator.api.handlers.gemini",
     "gemini_translator.api.handlers.huggingface",

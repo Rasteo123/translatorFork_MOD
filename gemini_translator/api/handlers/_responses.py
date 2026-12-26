@@ -1,4 +1,5 @@
 import json
+import time
 
 from ..errors import NetworkError
 from ._sse_stream import SSEStreamInterrupted
@@ -29,7 +30,7 @@ def parse_responses_result(result, on_usage):
     return text, "stop"
 
 
-async def parse_responses_stream(response, capture_raw, on_usage):
+async def parse_responses_stream(response, capture_raw, on_usage, *, on_error=None, metadata=None):
     """Read Responses API SSE and preserve partial output on interruption."""
     chunks = []
     commentary_indexes = set()
@@ -47,14 +48,25 @@ async def parse_responses_stream(response, capture_raw, on_usage):
             if event_type == "response.output_item.added" and event.get("item", {}).get("phase") == "commentary":
                 commentary_indexes.add(event.get("output_index"))
             elif event_type == "response.output_text.delta" and event.get("output_index") not in commentary_indexes:
+                if metadata is not None and "first_text_at" not in metadata and event.get("delta"):
+                    metadata["first_text_at"] = time.monotonic()
                 chunks.append(event.get("delta", ""))
             elif event_type in ("response.completed", "response.incomplete", "response.failed"):
                 result = event["response"]
+                if metadata is not None:
+                    reasoning = result.get("reasoning")
+                    metadata["reasoning_effort"] = reasoning.get("effort") if isinstance(reasoning, dict) else None
+                    metadata["service_tier"] = result.get("service_tier")
+                    metadata["model"] = result.get("model")
+                if on_error and event_type == "response.failed":
+                    on_error(result)
                 text, finish_reason = parse_responses_result(result, on_usage)
                 if "output" not in result:
                     text = "".join(chunks)
                 return text, finish_reason, raw_lines
             elif event_type == "error":
+                if on_error:
+                    on_error(event)
                 raise NetworkError(f"Ошибка Responses API: {event.get('message', '')}")
         raise NetworkError("Поток Responses API завершился без финального события.")
     except Exception as error:

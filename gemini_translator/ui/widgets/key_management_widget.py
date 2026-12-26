@@ -119,8 +119,10 @@ class ProviderChoiceDialog(QDialog):
 class KeyManagementWidget(EventBusMixin, QWidget):
     active_keys_changed = pyqtSignal()
 
-    def __init__(self, settings_manager: SettingsManager, parent=None, distribution_group_widget=None, current_active_keys=None, server_manager=None):
+    def __init__(self, settings_manager: SettingsManager, parent=None, distribution_group_widget=None,
+                 current_active_keys=None, server_manager=None, *, include_translation_only=False):
         super().__init__(parent)
+        self.include_translation_only = include_translation_only
         self.settings_manager = settings_manager
         self.distribution_group_widget = distribution_group_widget
         self.server_manager = server_manager
@@ -186,6 +188,8 @@ class KeyManagementWidget(EventBusMixin, QWidget):
         self.provider_combo = NoScrollComboBox()
         self.provider_combo.clear()
         for p_id, p_data in api_config.api_providers().items():
+            if p_data.get("translation_only") and not self.include_translation_only:
+                continue
             if p_data.get('visible', True):
                 self.provider_combo.addItem(
                     p_data['display_name'], userData=p_id)
@@ -552,6 +556,9 @@ class KeyManagementWidget(EventBusMixin, QWidget):
         if provider_id == "local":
             item_text = "Локальная сессия без API-ключа"
             tooltip_text = "Локальные модели используют локальный сервер и не требуют API-ключа."
+        elif provider_id == "chatgpt_plan":
+            item_text = "Подписка ChatGPT"
+            tooltip_text = "Войдите в ChatGPT в настройках модели и выберите доступную модель."
         else:
             item_text = "Встроенная браузерная сессия"
             tooltip_text = (

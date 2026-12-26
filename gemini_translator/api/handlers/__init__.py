@@ -11,6 +11,7 @@ if __name__ != "__main__":
     # build_master.py.
     _LAZY_HANDLER_MODULES = {
         "BrowserApiHandler": ".browser",
+        "ChatGPTPlanApiHandler": ".chatgpt_plan",
         "DryRunApiHandler": ".dry_run",
         "GeminiApiHandler": ".gemini",
         "HuggingFaceApiHandler": ".huggingface",

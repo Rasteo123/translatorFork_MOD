@@ -172,16 +172,6 @@ class OpenRouterApiHandler(BaseApiHandler):
             delay_seconds=min(max(hint, 1.0), RATE_LIMIT_WAIT_CAP_SECONDS),
         )
 
-    def _remember_responses_usage(self, usage):
-        if isinstance(usage, dict):
-            self._remember_openai_usage({
-                "prompt_tokens": usage.get("input_tokens"),
-                "prompt_tokens_details": usage.get("input_tokens_details"),
-                "completion_tokens": usage.get("output_tokens"),
-                "completion_tokens_details": usage.get("output_tokens_details"),
-                "total_tokens": usage.get("total_tokens"),
-            })
-
     async def _read_success_response(
         self, response, use_stream, allow_incomplete, debug, *,
         is_glossary_batch, is_qroute_translation=False, responses_api=False,

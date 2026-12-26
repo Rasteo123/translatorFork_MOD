@@ -198,6 +198,19 @@ class KeyManagementWidgetProviderModeTests(unittest.TestCase):
                 return index
         self.fail("No visible API-key provider found")
 
+    def test_chatgpt_plan_is_a_translation_session_without_key_entry(self):
+        other = KeyManagementWidget(_KeySettingsStub())
+        self.addCleanup(other.close)
+        self.assertEqual(other.provider_combo.findData("chatgpt_plan"), -1)
+        widget = KeyManagementWidget(_KeySettingsStub(), include_translation_only=True)
+        self.addCleanup(widget.close)
+        index = widget.provider_combo.findData("chatgpt_plan")
+        self.assertGreaterEqual(index, 0)
+        widget.provider_combo.setCurrentIndex(index)
+        self.assertEqual(widget.get_active_keys(), ["__chatgpt_plan_session__"])
+        self.assertFalse(widget.add_from_text_btn.isEnabled())
+        self.assertEqual(widget.active_keys_list.item(0).text(), "Подписка ChatGPT")
+
     def test_subscribes_only_to_relevant_topics(self):
         bus = _RecordingBus()
         old_bus = getattr(self.app, "event_bus", None)

@@ -361,6 +361,7 @@ class TranslationEngine(EventBusMixin, QObject):
 
             if not self.is_soft_stopping:
                 self.is_soft_stopping = True
+                self._soft_stop_reason = data.get("reason") if isinstance(data, dict) else None
                 self._stop_timer('ramp_up_timer')
                 self._post_event('log_message', {
                     'message': "[MANAGER] Плавная остановка активирована: новые задачи больше не выдаются, активные воркеры только завершают уже взятое."
@@ -1457,7 +1458,7 @@ class TranslationEngine(EventBusMixin, QObject):
                 self._post_event('log_message', {
                     'message': "[MANAGER] Плавная остановка завершена: активные задачи дочищены, новые задачи остались в очереди."
                 })
-                self._end_session("Плавная остановка завершена")
+                self._end_session(getattr(self, "_soft_stop_reason", None) or "Плавная остановка завершена")
             return
         
         # 1. ГЛАВНЫЙ ВОПРОС: Мы закончили?

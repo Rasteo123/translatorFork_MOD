@@ -127,6 +127,7 @@ FORCED_VERSIONS = {
     'idna': '>=3.15',
     'pyasn1': '>=0.6.4',
     'pydantic': '>=2.0.0',
+    'pyjwt': '>=2.10.1,<3',
     'qoder-agent-sdk': '>=1.0.8',
     'soupsieve': '>=2.8.4',
     'urllib3': '>=2.7.0',

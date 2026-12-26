@@ -15,6 +15,7 @@ from PyQt6.QtCore import pyqtSignal, pyqtSlot
 from .common_widgets import NoScrollSpinBox, NoScrollDoubleSpinBox, NoScrollComboBox
 from .content_filter_fallback_panel import ContentFilterFallbackPanel
 from .dynamic_models_refresher import DynamicModelsRefresher
+from .chatgpt_plan_widget import ChatGPTPlanWidget
 from ..widgets.preset_widget import PresetWidget
 # --- Импорты из нашего проекта ---
 # Мы импортируем config напрямую, чтобы виджет был самодостаточным
@@ -434,6 +435,8 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         self._provider_event_source_id = None
         self._mcp_mode = False
         self._mcp_restore_provider_id = None
+        self._plan_efforts = {}
+        self._plan_service_tiers = {}
         self._models_refresher = DynamicModelsRefresher(self)
         self._models_refresher.refreshed.connect(self._on_dynamic_models_refreshed)
         # Виджету интересна только смена провайдера; не будимся на чужие события.
@@ -452,13 +455,12 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
     
         
         # 1. Подключаем все виджеты к нашему новому слоту-извещателю
-        self.model_combo.currentIndexChanged.connect(self._emit_settings_changed)
         self.rpm_spin.valueChanged.connect(self._emit_settings_changed)
         self.max_concurrent_spin.valueChanged.connect(self._emit_settings_changed)
         self.temperature_override_checkbox.stateChanged.connect(self._emit_settings_changed)
         self.temperature_override_checkbox.stateChanged.connect(self._on_temperature_override_toggled)
         self.temperature_spin.valueChanged.connect(self._emit_settings_changed)
-        self.thinking_checkbox.stateChanged.connect(self._emit_settings_changed)
+        self.thinking_checkbox.stateChanged.connect(self._thinking_choice_changed)
         self.thinking_budget_spin.valueChanged.connect(self._emit_settings_changed)
         self.use_jieba_glossary_checkbox.stateChanged.connect(self._emit_settings_changed)
         self.segment_text_checkbox.stateChanged.connect(self._emit_settings_changed)
@@ -484,6 +486,7 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
     
         # 2. Основной обработчик смены модели остается
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
+        self.model_combo.currentIndexChanged.connect(self._emit_settings_changed)
     
 
         
@@ -636,7 +639,7 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         
         self.thinking_level_combo = NoScrollComboBox()
         self.thinking_level_combo.setVisible(False)
-        self.thinking_level_combo.currentTextChanged.connect(self._emit_settings_changed)
+        self.thinking_level_combo.currentTextChanged.connect(self._thinking_choice_changed)
 
         self.thinking_info_label = QLabel("(выключено)")
         self.thinking_info_label.setStyleSheet(f"color: {theme_manager.color('text_muted')}; font-size: 10px;")
@@ -650,7 +653,23 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         thinking_layout.addStretch()
         left_layout.addLayout(thinking_layout, 5, 1, 1, 4)
     
-        # --- System Instructions (Row 6) ---
+        self.plan_speed_label = QLabel("Скорость:")
+        self.plan_speed_combo = NoScrollComboBox()
+        self.plan_speed_label.setBuddy(self.plan_speed_combo)
+        self.plan_speed_combo.setToolTip(
+            "Режим обработки в OpenAI. Fast и Ultrafast могут быстрее расходовать лимит подписки. "
+            "Настройки Thinking и числа запросов остаются прежними."
+        )
+        self.plan_speed_hint = QLabel("Лимит может расходоваться быстрее")
+        self.plan_speed_combo.currentIndexChanged.connect(self._plan_speed_changed)
+        speed_layout = QHBoxLayout()
+        speed_layout.addWidget(self.plan_speed_combo)
+        speed_layout.addWidget(self.plan_speed_hint)
+        speed_layout.addStretch()
+        left_layout.addWidget(self.plan_speed_label, 6, 0)
+        left_layout.addLayout(speed_layout, 6, 1, 1, 4)
+
+        # --- System Instructions (Row 7) ---
         self.system_instruction_checkbox = QCheckBox("Сист. инструкции")
         self.system_instruction_checkbox.setToolTip("Включить передачу отдельной системной инструкции (System Prompt).")
         self.system_instruction_btn = QPushButton("Редактор…")
@@ -677,10 +696,13 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         system_instruction_layout.addWidget(self.system_instruction_btn, 1)
         system_instruction_layout.addWidget(self.system_instruction_help_btn)
     
-        left_layout.addLayout(system_instruction_layout, 6, 0, 1, 3)
+        left_layout.addLayout(system_instruction_layout, 7, 0, 1, 3)
         
-        # --- Stretch (Row 7) ---
-        left_layout.setRowStretch(7, 1)
+        self.chatgpt_plan = ChatGPTPlanWidget(self.settings_manager)
+        self.chatgpt_plan.catalog_changed.connect(self._plan_catalog_changed)
+        self.chatgpt_plan.permission_changed.connect(self._emit_settings_changed)
+        left_layout.addWidget(self.chatgpt_plan, 8, 0, 1, 5)
+        left_layout.setRowStretch(9, 1)
         
         
         
@@ -1088,8 +1110,72 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         if selected_dir:
             target_edit.setText(os.path.normpath(selected_dir))
 
+    def _plan_catalog_changed(self):
+        if self._current_provider_id == "chatgpt_plan" and not self._mcp_mode:
+            self.set_available_models("chatgpt_plan", apply_recommended_limits=not self.model_combo.count())
+            self._emit_settings_changed()
+
+    def _thinking_choice_changed(self):
+        if self._current_provider_id == "chatgpt_plan" and not self._mcp_mode:
+            slug = self.model_combo.currentData()
+            level = self.thinking_level_combo.currentText().lower()
+            if slug and self.thinking_checkbox.isChecked() and level:
+                self._plan_efforts[slug] = level
+            else:
+                self._plan_efforts.pop(slug, None)
+        self._emit_settings_changed()
+
+    def _plan_speed_changed(self):
+        if self._current_provider_id != "chatgpt_plan" or self._mcp_mode:
+            return
+        slug = self.model_combo.currentData()
+        tier = self.plan_speed_combo.currentData()
+        if slug and tier:
+            self._plan_service_tiers[slug] = tier
+        else:
+            self._plan_service_tiers.pop(slug, None)
+        self.plan_speed_hint.setVisible(bool(tier))
+        self._emit_settings_changed()
+
+    def _set_plan_speed_options(self, model=None):
+        combo = self.plan_speed_combo
+        with QtCore.QSignalBlocker(combo):
+            combo.clear()
+            if model and model.get("provider") == "chatgpt_plan" and not self._mcp_mode:
+                slug = model["id"]
+                combo.addItem("Обычная", None)
+                for tier, name in api_config.CHATGPT_PLAN_SPEEDS.items():
+                    if tier in model.get("service_tiers", []):
+                        combo.addItem(name, tier)
+                selected = combo.findData(self._plan_service_tiers.get(slug))
+                if selected <= 0:
+                    self._plan_service_tiers.pop(slug, None)
+                combo.setCurrentIndex(max(0, selected))
+        available = combo.count() > 1
+        self.plan_speed_label.setVisible(available)
+        combo.setVisible(available)
+        self.plan_speed_hint.setVisible(available and bool(combo.currentData()))
+
     def _update_provider_specific_controls(self, provider_id):
         self._current_provider_id = provider_id
+        is_plan = provider_id == "chatgpt_plan" and not self._mcp_mode
+        self.chatgpt_plan.setVisible(is_plan)
+        if not is_plan:
+            self._set_plan_speed_options()
+        self.thinking_checkbox.setToolTip(
+            "Выбрать уровень рассуждения вручную. Без галочки модель использует свой уровень по умолчанию."
+            if is_plan else ""
+        )
+        self.add_custom_model_btn.setVisible(not is_plan)
+        if is_plan:
+            self.chatgpt_plan.sync()
+        else:
+            self.chatgpt_plan.cancel_login()
+            self.chatgpt_plan.consent.setChecked(False)
+        self.temperature_override_checkbox.setEnabled(not is_plan and not self._mcp_mode)
+        self.temperature_spin.setEnabled(self.temperature_override_checkbox.isEnabled()
+                                         and self.temperature_override_checkbox.isChecked())
+        self.update_temperature_indicator(self.temperature_spin.value())
         is_workascii = provider_id == "workascii_chatgpt"
         provider_config = api_config.api_providers_view().get(provider_id, {}) if provider_id else {}
         is_dynamic_provider = provider_id == "local" or bool(provider_config.get("dynamic_model_discovery"))
@@ -1099,7 +1185,7 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         self.refresh_models_btn.setEnabled(is_dynamic_provider)
         self.free_deepseek_tools_btn.setVisible(is_free_deepseek)
         self.free_deepseek_tools_btn.setEnabled(is_free_deepseek)
-        can_add_custom_model = bool(provider_id and provider_config)
+        can_add_custom_model = bool(provider_id and provider_config and not is_plan)
         self.add_custom_model_btn.setEnabled(can_add_custom_model)
 
     def _update_model_combo_popup_width(self):
@@ -1155,7 +1241,7 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         if self.thinking_checkbox.isChecked():
             if not self.thinking_level_combo.isHidden():
                 # Если видим комбобокс уровней - берем значение оттуда
-                thinking_level = self.thinking_level_combo.currentText()
+                thinking_level = self.thinking_level_combo.currentText() or None
             else:
                 # Иначе берем бюджет
                 thinking_budget = self.thinking_budget_spin.value()
@@ -1196,6 +1282,13 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
             'debug_max_log_mb': self.debug_max_log_mb_spin.value(),
         }
         settings.update(self.fallback_panel.get_config())
+        if self._plan_efforts or self._current_provider_id == "chatgpt_plan":
+            settings["chatgpt_plan_efforts"] = self._plan_efforts.copy()
+        if self._plan_service_tiers or self._current_provider_id == "chatgpt_plan":
+            settings["chatgpt_plan_service_tiers"] = self._plan_service_tiers.copy()
+        if self._current_provider_id == "chatgpt_plan" and not self._mcp_mode:
+            settings["chatgpt_plan_account"] = self.chatgpt_plan.approved_account()
+            settings["temperature_override_enabled"] = False
         return settings
         
     def _mcp_model_controls(self):
@@ -1224,6 +1317,10 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         if enabled:
             self._mcp_restore_provider_id = getattr(self, "_current_provider_id", None)
             self._mcp_mode = True
+            self.chatgpt_plan.hide()
+            self._set_plan_speed_options()
+            self.chatgpt_plan.cancel_login()
+            self.chatgpt_plan.consent.setChecked(False)
             self.model_combo.blockSignals(True)
             try:
                 self.model_combo.clear()
@@ -1265,10 +1362,21 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
             
         try:
             provider_id = settings.get('provider') or getattr(self, '_current_provider_id', None)
+            saved_tiers = settings.get("chatgpt_plan_service_tiers")
+            if isinstance(saved_tiers, dict) or provider_id == "chatgpt_plan":
+                self._plan_service_tiers = dict(saved_tiers) if isinstance(saved_tiers, dict) else {}
+            saved_efforts = settings.get("chatgpt_plan_efforts")
+            if isinstance(saved_efforts, dict):
+                self._plan_efforts = {
+                    slug: level.strip().lower() for slug, level in saved_efforts.items()
+                    if isinstance(slug, str) and isinstance(level, str)
+                }
             if provider_id and provider_id != getattr(self, '_current_provider_id', None):
                 self.set_available_models(provider_id, apply_recommended_limits=False)
             else:
                 self._update_provider_specific_controls(provider_id)
+                if provider_id == "chatgpt_plan" and not self._combo_matches_provider_models(provider_id):
+                    self.set_available_models(provider_id, apply_recommended_limits=False)
 
             model_name = settings.get('model')
             if isinstance(model_name, (tuple, list)):
@@ -1291,12 +1399,20 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
             
             temperature_override_enabled = bool(settings.get('temperature_override_enabled', False))
             self.temperature_override_checkbox.setChecked(temperature_override_enabled)
-            self.temperature_spin.setEnabled(temperature_override_enabled)
+            self.temperature_spin.setEnabled(temperature_override_enabled and provider_id != "chatgpt_plan")
             if temperature_override_enabled:
                 self.temperature_spin.setValue(settings.get('temperature', self._model_default_temperature()))
             else:
                 self._apply_model_default_temperature()
             self.thinking_checkbox.setChecked(settings.get('thinking_enabled', False))
+            if provider_id == "chatgpt_plan" and "thinking_enabled" in settings:
+                slug = self.model_combo.currentData()
+                if slug and (not model_name or model_name == self.model_combo.currentText()):
+                    level = settings.get("thinking_level")
+                    if self.thinking_checkbox.isChecked() and isinstance(level, str) and level:
+                        self._plan_efforts[slug] = level.strip().lower()
+                    else:
+                        self._plan_efforts.pop(slug, None)
             
             # Восстанавливаем бюджет
             self.thinking_budget_spin.setValue(settings.get('thinking_budget') if settings.get('thinking_budget') is not None else -1)
@@ -1350,7 +1466,7 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         self._update_system_instruction_button_text()
         self._on_model_changed(self.model_combo.currentIndex(), apply_recommended_limits=False)
         t_level = settings.get('thinking_level')
-        if t_level and not self.thinking_level_combo.isHidden():
+        if provider_id != "chatgpt_plan" and t_level and not self.thinking_level_combo.isHidden():
             self.thinking_level_combo.blockSignals(True)
             try:
                 idx = self.thinking_level_combo.findText(str(t_level))
@@ -1386,6 +1502,7 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
                 self.set_available_models(provider_id)
 
     def closeEvent(self, event):
+        self.chatgpt_plan.cancel_login()
         self._disconnect_from_bus()
         super().closeEvent(event)
 
@@ -1542,6 +1659,19 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
                 # --- КЛЮЧЕВОЕ ИЗМЕНЕНИЕ: Сохраняем ID в userData ---
                 for display_name, config in models.items():
                     self.model_combo.addItem(display_name, userData=config.get('id'))
+        if provider_id == "chatgpt_plan" and not self.model_combo.count():
+            self.model_combo.setPlaceholderText(
+                "Обновите список моделей" if self.chatgpt_plan.connected else "Войдите через ChatGPT ниже"
+            )
+            self.thinking_checkbox.setChecked(False)
+            self.thinking_checkbox.setEnabled(False)
+            self.warmup_checkbox.setChecked(False)
+            self.warmup_checkbox.hide()
+            for label in (self.rpm_recommendation_label, self.max_concurrent_recommendation_label,
+                          self.rpd_recommendation_label):
+                label.clear()
+        else:
+            self.model_combo.setPlaceholderText("")
         self._update_model_combo_popup_width()
         
         if self.model_combo.count() > 0:
@@ -1609,9 +1739,13 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
 
     @pyqtSlot(int)
     def _on_model_changed(self, index: int, apply_recommended_limits: bool = True):
-        if index < 0: return
+        if index < 0:
+            self._set_plan_speed_options()
+            return
         model_id = self.model_combo.itemData(index)
         model_name = self.model_combo.itemText(index)
+        if self._current_provider_id == "chatgpt_plan":
+            self._set_plan_speed_options(api_config.all_models_view().get(model_name))
         
         recommended_rpm, recommended_max_concurrent, recommended_rpd = 10, 0, 0
         needs_warmup = False
@@ -1636,6 +1770,14 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
             # --- Логика Thinking UI ---
             thinking_levels_list = model_cfg.get("thinkingLevel")
             min_budget = model_cfg.get("min_thinking_budget")
+
+            if provider_id == "chatgpt_plan":
+                saved_level = api_config.chatgpt_plan_effort(model_cfg, self._plan_efforts)
+                if not saved_level:
+                    self._plan_efforts.pop(model_id, None)
+                thinking_level = saved_level or model_cfg.get("default_reasoning_effort")
+                with QtCore.QSignalBlocker(self.thinking_checkbox):
+                    self.thinking_checkbox.setChecked(bool(saved_level))
             
             supports_thinking = (thinking_levels_list is not None) or (min_budget is not False)
             self.thinking_checkbox.setEnabled(supports_thinking)
@@ -1657,6 +1799,10 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
                     self.thinking_level_combo.blockSignals(True)
                     self.thinking_level_combo.clear()
                     self.thinking_level_combo.addItems([str(lvl).upper() for lvl in thinking_levels_list])
+                    if provider_id == "chatgpt_plan":
+                        self.thinking_level_combo.setCurrentIndex(
+                            self.thinking_level_combo.findText(str(thinking_level or "").upper())
+                        )
                     self.thinking_level_combo.blockSignals(False)
                 else:
                     self.thinking_preset_combo.setVisible(True)
@@ -1751,11 +1897,14 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
 
     def _on_temperature_override_toggled(self, state):
         enabled = (state == QtCore.Qt.CheckState.Checked.value) if isinstance(state, int) else bool(state)
-        self.temperature_spin.setEnabled(enabled)
+        self.temperature_spin.setEnabled(enabled and self._current_provider_id != "chatgpt_plan")
         if not enabled:
             self._apply_model_default_temperature()
 
     def update_temperature_indicator(self, value):
+        if getattr(self, "_current_provider_id", None) == "chatgpt_plan":
+            self.temp_indicator.setText("Задаётся моделью")
+            return
         if value <= 0.7: text, color = "Точный (для серьезных текстов)", theme_manager.color('info')
         elif value <= 1.3: text, color = "Сбалансированный (универсальный)", theme_manager.color('success')
         else: text, color = "Креативный (для 'веселых' текстов)", theme_manager.color('warning')
@@ -1778,6 +1927,15 @@ class ModelSettingsWidget(EventBusMixin, QGroupBox):
         self.thinking_preset_combo.setEnabled(enabled)
         self.thinking_budget_spin.setEnabled(enabled)
         self.thinking_level_combo.setEnabled(enabled)
+        if self._current_provider_id == "chatgpt_plan" and not self.thinking_level_combo.isHidden():
+            if not enabled:
+                model = api_config.all_models_view().get(self.model_combo.currentText(), {})
+                default = str(model.get("default_reasoning_effort") or "").upper()
+                with QtCore.QSignalBlocker(self.thinking_level_combo):
+                    self.thinking_level_combo.setCurrentIndex(self.thinking_level_combo.findText(default))
+            self.thinking_info_label.setText("по умолчанию")
+            self.thinking_info_label.setVisible(not enabled)
+            return
         
         # Обновляем текст лейбла ТОЛЬКО если мы в режиме бюджета
         # (в режиме уровней лейбл скрыт в _on_model_changed)

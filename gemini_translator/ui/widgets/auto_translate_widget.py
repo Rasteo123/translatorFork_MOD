@@ -633,7 +633,7 @@ class AutoTranslateWidget(QWidget):
 
         added_providers = []
         for provider_id, provider_config in api_config.api_providers_view().items():
-            if not provider_config.get("visible", True):
+            if not provider_config.get("visible", True) or provider_config.get("translation_only"):
                 continue
             self.filter_redirect_provider_combo.addItem(
                 provider_config.get("display_name") or provider_id,
@@ -692,6 +692,12 @@ class AutoTranslateWidget(QWidget):
 
     def _describe_current_inherited_thinking(self):
         model_settings = self._current_model_settings if isinstance(self._current_model_settings, dict) else {}
+        selected = self._get_effective_profile_model_config()
+        if selected.get("provider") == "chatgpt_plan":
+            if not selected.get("thinkingLevel"):
+                return "не поддерживается"
+            effort = api_config.chatgpt_plan_effort(selected, model_settings.get("chatgpt_plan_efforts"))
+            return effort.upper() if effort else self._thinking_override_label("disabled", selected)
         model_name = model_settings.get("model") or self._current_model_name
         model_config = api_config.all_models_view().get(model_name, {}) if model_name else {}
         min_budget_cfg = model_config.get("min_thinking_budget") if isinstance(model_config, dict) else False
@@ -725,6 +731,9 @@ class AutoTranslateWidget(QWidget):
         if value in (None, "inherit"):
             return f"Как в общих настройках ({self._describe_current_inherited_thinking()})"
         if value == "disabled":
+            if model_config and model_config.get("provider") == "chatgpt_plan":
+                default = model_config.get("default_reasoning_effort")
+                return f"По умолчанию ({default.upper()})" if default else "По умолчанию"
             return "Выключить"
         if isinstance(value, str) and value.startswith("level:"):
             return value.split(":", 1)[1].upper()
@@ -752,7 +761,7 @@ class AutoTranslateWidget(QWidget):
         self.thinking_override_combo.addItem(self._thinking_override_label("inherit"), userData="inherit")
 
         if supports_thinking:
-            self.thinking_override_combo.addItem("Выключить", userData="disabled")
+            self.thinking_override_combo.addItem(self._thinking_override_label("disabled", model_config), userData="disabled")
             if isinstance(thinking_levels, list) and thinking_levels:
                 for level in thinking_levels:
                     level_name = str(level).lower()
@@ -809,12 +818,21 @@ class AutoTranslateWidget(QWidget):
             model_text = self._current_model_name or "как в общих настройках"
             model_note = "Модель наследуется из основной вкладки настроек."
 
+        if model_config.get("provider") == "chatgpt_plan":
+            tier = api_config.chatgpt_plan_service_tier(
+                model_config.get("id"), self._current_model_settings.get("chatgpt_plan_service_tiers")
+            )
+            if tier in model_config.get("service_tiers", []):
+                model_text += f" · {api_config.CHATGPT_PLAN_SPEEDS[tier]}"
+
         thinking_override = self.thinking_override_combo.currentData() or "inherit"
         thinking_text = self._thinking_override_label(thinking_override, model_config=model_config)
         if not supports_thinking:
             thinking_note = "Выбранная модель не поддерживает Thinking, поэтому override не применяется."
         elif thinking_override == "inherit":
             thinking_note = "Thinking наследуется из основной вкладки модели."
+        elif thinking_override == "disabled" and model_config.get("provider") == "chatgpt_plan":
+            thinking_note = "OpenAI выберет уровень рассуждения по умолчанию для этой модели."
         elif thinking_override == "disabled":
             if isinstance(min_budget_cfg, str):
                 thinking_note = (

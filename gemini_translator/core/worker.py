@@ -35,7 +35,8 @@ from gemini_translator.api.errors import (
     ErrorType, WorkerAction, SuccessSignal, ContentFilterError, 
     OperationCancelledError, LocationBlockedError, ModelNotFoundError, 
     RateLimitExceededError, TemporaryRateLimitError, NetworkError, OperationCancelledError,
-    GracefulShutdownInterrupt, ValidationFailedError, PartialGenerationError, QrouteOutputLimitError
+    GracefulShutdownInterrupt, ValidationFailedError, PartialGenerationError, QrouteOutputLimitError,
+    ProviderSessionError,
 )
 # Импорт ресурсов потока
 from gemini_translator.api.base import get_worker_loop
@@ -752,6 +753,13 @@ class UniversalWorker(EventBusMixin):
     
         except SuccessSignal as signal:
             self._handle_task_result((task_info, True, signal.status_code, signal.message))
+
+        except ProviderSessionError as exc:
+            self.is_shutting_down = True
+            self.task_manager.task_requeued(self.worker_id, task_info)
+            self._post_event('log_message', {'message': f"Перевод приостановлен. {exc}"})
+            self._post_event('soft_stop_requested', {'reason': str(exc)})
+            raise GracefulShutdownInterrupt() from exc
         
         except GracefulShutdownInterrupt:
             # Это исключение используется для прерывания работы воркера
@@ -905,6 +913,8 @@ class UniversalWorker(EventBusMixin):
                     use_stream = not default_stream_mode
                 should_log_strategy = True
         
+        if getattr(self, 'api_provider_name', None) == 'chatgpt_plan':
+            use_stream = True
         if should_log_strategy:
             mode_text = "STREAM" if use_stream else "SINGLE"
             # failure_count - это количество уже произошедших ошибок.

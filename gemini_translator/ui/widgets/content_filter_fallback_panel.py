@@ -130,6 +130,8 @@ class ContentFilterFallbackPanel(QtWidgets.QGroupBox):
         try:
             self.provider_combo.clear()
             for provider_id, provider_cfg in api_config.api_providers_view().items():
+                if provider_cfg.get("translation_only"):
+                    continue
                 self.provider_combo.addItem(
                     provider_cfg.get("display_name") or provider_id,
                     userData=provider_id,

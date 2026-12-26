@@ -665,7 +665,8 @@ class InitialSetupPage(ShellPage):
             self.settings_manager,
             parent=self,
             distribution_group_widget=distribution_group,
-            server_manager=server_manager
+            server_manager=server_manager,
+            include_translation_only=True,
         )
         self.model_settings_widget.set_provider_event_source(self.key_management_widget)
         # Подключаем сигналы ключей
@@ -3888,6 +3889,25 @@ class InitialSetupPage(ShellPage):
             if not settings.get('model_config'):
                 settings['model_config'] = api_config.all_models().get(settings.get('model'))
 
+        if settings.get("provider") == "chatgpt_plan":
+            model = settings.get("model_config") or {}
+            account = self.model_settings_widget.chatgpt_plan.approved_account()
+            if not account or model.get("provider") != "chatgpt_plan" or not model.get("id"):
+                message = ("В настройках модели войдите через ChatGPT, выберите доступную модель "
+                           "и разрешите перевод очереди в фоне.")
+                if is_auto_restart:
+                    self._auto_log(message, force=True)
+                    self._auto_restart_session_override = None
+                    self._reset_auto_workflow_state()
+                else:
+                    QMessageBox.warning(self, "Подписка ChatGPT", message)
+                return
+            settings["chatgpt_plan_account"] = account
+            if auto_settings.get("enabled") and auto_settings.get("glossary_enabled") and not is_auto_restart:
+                skip_auto_glossary = True
+                self._auto_log("Подписка ChatGPT используется только для перевода. "
+                               "Пропускаю автогенерацию глоссария, сохраняю текущий глоссарий.", force=True)
+
         session_model_id = (settings.get('model_config') or {}).get('id')
         if session_model_id:
             self.key_management_widget.set_current_model(session_model_id)
@@ -4775,6 +4795,15 @@ class InitialSetupPage(ShellPage):
             auto_settings = {}
 
         thinking_override = str(auto_settings.get('thinking_mode_override') or 'inherit')
+        if isinstance(model_config, dict) and model_config.get("provider") == "chatgpt_plan":
+            # An auto profile may select a different model from the main picker.
+            if auto_settings.get("enabled") is False:
+                return
+            if thinking_override == "inherit" and "chatgpt_plan_efforts" in settings:
+                effort = api_config.chatgpt_plan_effort(model_config, settings["chatgpt_plan_efforts"])
+                settings.update(thinking_enabled=bool(effort), thinking_level=effort.upper() if effort else None,
+                                thinking_budget=None)
+                return
         if thinking_override == 'inherit':
             return
 

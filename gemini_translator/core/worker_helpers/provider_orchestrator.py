@@ -17,6 +17,7 @@ from gemini_translator.api.errors import (
     NetworkError,
     OperationCancelledError,
     PartialGenerationError,
+    ProviderSessionError,
     QrouteOutputLimitError,
     RateLimitExceededError,
     TemporaryRateLimitError,
@@ -718,6 +719,7 @@ def _save_attempt_results(worker, operation_context: dict | None, results: list[
 
 _EXCEPTION_PRIORITY: tuple[tuple[type[Exception], int], ...] = (
     (OperationCancelledError, 100),
+    (ProviderSessionError, 95),
     (RateLimitExceededError, 90),
     (LocationBlockedError, 85),
     (ModelNotFoundError, 80),
@@ -883,7 +885,8 @@ async def execute_orchestrated_api_call(
     )
     if len(attempts) <= 1 and not multi_pass_enabled:
         # No meaningful fan-out. Let the normal path keep using the warm handler.
-        return await worker.api_handler_instance.execute_api_call(prompt, log_prefix, **call_kwargs)
+        with _debug_context(worker, operation_context):
+            return await worker.api_handler_instance.execute_api_call(prompt, log_prefix, **call_kwargs)
 
     strategy_setting = (
         getattr(worker, "multi_pass_strategy", None)

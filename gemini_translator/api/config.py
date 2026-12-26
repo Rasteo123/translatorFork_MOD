@@ -1198,6 +1198,36 @@ def _provider_uses_dynamic_model_discovery(provider_id: str, provider_config: di
     return bool(provider_config.get("dynamic_model_discovery"))
 
 
+CHATGPT_PLAN_SPEEDS = {"priority": "Fast", "ultrafast": "Ultrafast"}
+
+
+def chatgpt_plan_service_tier(model_id, choices):
+    """Select the speed of the actual request model, including auto-profile overrides."""
+    tier = choices.get(model_id) if isinstance(choices, dict) else None
+    return tier if isinstance(tier, str) and tier in CHATGPT_PLAN_SPEEDS else None
+
+
+def chatgpt_plan_effort(model_config, efforts):
+    """Look up a saved choice by model ID, ignoring levels removed by OpenAI."""
+    if isinstance(efforts, dict):
+        level = efforts.get(model_config.get("id"))
+        if isinstance(level, str) and level.lower() in (model_config.get("thinkingLevel") or ()):
+            return level.lower()
+    return None
+
+
+def set_chatgpt_plan_models(models: dict):
+    """Publish only the selected account's models. OAuth stays outside project settings."""
+    global _ALL_MODELS
+    _ensure_configs_initialized()
+    with _DYNAMIC_PROVIDER_MODELS_LOCK:
+        if _DYNAMIC_PROVIDER_MODELS.get("chatgpt_plan") == models:
+            return
+        _DYNAMIC_PROVIDER_MODELS["chatgpt_plan"] = deepcopy(models)
+        _invalidate_composed_providers()
+        _ALL_MODELS = _build_all_models(_compose_runtime_providers())
+
+
 def _refresh_dynamic_provider_models(provider_id: str, force: bool = False) -> dict:
     global _ALL_MODELS
 

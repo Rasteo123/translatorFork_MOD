@@ -3889,6 +3889,22 @@
       }
     }
   },
+  "chatgpt_plan": {
+    "display_name": "ChatGPT (подписка)",
+    "handler_class": "ChatGPTPlanApiHandler",
+    "translation_only": true,
+    "is_async": true,
+    "visible": true,
+    "needs_warmup": false,
+    "base_timeout": 1200,
+    "requires_api_key": false,
+    "max_instances": 1,
+    "placeholder_api_key": "__chatgpt_plan_session__",
+    "file_suffix": "_translated_chatgpt_plan.html",
+    "shared_request_counter": false,
+    "reset_policy": {"type": "rolling", "duration_hours": 24},
+    "models": {}
+  },
   "workascii_chatgpt": {
     "display_name": "ChatGPT Web (work_ascii)",
     "handler_class": "WorkAsciiChatGptApiHandler",
